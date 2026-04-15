@@ -30,7 +30,7 @@ const Register = ({ setUser }) => {
   };
 
   return (
-    <div className="panel auth-panel">
+    <div className="panel auth-panel display-flex">
       <h1>Register</h1>
       <form onSubmit={submit}>
         <label>Name</label>
