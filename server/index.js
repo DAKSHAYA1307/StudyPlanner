@@ -6,6 +6,7 @@ const authRoutes = require('./routes/auth');
 const reminderRoutes = require('./routes/reminders');
 const noteRoutes = require('./routes/notes');
 const eventRoutes = require('./routes/events');
+const pomodoroRoutes = require('./routes/pomodoro');
 
 dotenv.config();
 connectDB();
@@ -19,6 +20,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/reminders', reminderRoutes);
 app.use('/api/notes', noteRoutes);
 app.use('/api/events', eventRoutes);
+app.use('/api/pomodoro', pomodoroRoutes);
 
 app.use((err, req, res, next) => {
   console.error(err);
