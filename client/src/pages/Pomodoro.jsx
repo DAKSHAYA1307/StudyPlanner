@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import API from '../api';
+import TimerRing from '../components/TimerRing';
+import { PauseIcon, PlayIcon, ResetIcon, SkipIcon } from '../components/Icons';
 
 const presets = [
-  { key: 'work', label: 'Work', minutes: 25 },
+  { key: 'work', label: 'Focus', minutes: 25 },
   { key: 'short-break', label: 'Short Break', minutes: 5 },
   { key: 'long-break', label: 'Long Break', minutes: 15 }
 ];
@@ -11,20 +13,26 @@ const RECENT_LIMIT = 8;
 const EVENT_LIMIT = 20;
 
 const formatTime = (seconds) => {
-  const mins = Math.floor(seconds / 60).toString().padStart(2, '0');
-  const secs = (seconds % 60).toString().padStart(2, '0');
+  const safe = Math.max(0, Number(seconds) || 0);
+  const mins = Math.floor(safe / 60).toString().padStart(2, '0');
+  const secs = (safe % 60).toString().padStart(2, '0');
   return `${mins}:${secs}`;
 };
 
 const formatDateTime = (isoValue) => {
   if (!isoValue) return '--';
-  return new Date(isoValue).toLocaleString();
+  return new Date(isoValue).toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 };
 
 const resolveMode = (modeValue) => {
   const found = presets.find((item) => item.key === modeValue?.key);
   if (found) {
-    return { ...found, label: modeValue?.label || found.label, minutes: modeValue?.minutes || found.minutes };
+    return { ...found, label: found.label, minutes: modeValue?.minutes || found.minutes };
   }
   return {
     key: modeValue?.key || presets[0].key,
@@ -48,14 +56,14 @@ const Pomodoro = () => {
 
   const targetSeconds = mode.minutes * 60;
 
-  const applyServerState = (data) => {
+  const applyState = (data) => {
     const nextMode = resolveMode(data.mode);
     setMode(nextMode);
     setRunning(Boolean(data.running));
     setDeadlineTs(data.deadlineAt ? new Date(data.deadlineAt).getTime() : null);
-    setSeconds(Number.isFinite(data.remainingSeconds) ? data.remainingSeconds : (data.secondsRemaining || nextMode.minutes * 60));
-    setRecentSessions((data.recentSessions || []).slice(0, RECENT_LIMIT).map((entry, index) => ({ ...entry, id: entry.id || `${entry.finishedAt}-${index}` })));
-    setEventLog((data.eventLog || []).slice(0, EVENT_LIMIT).map((entry, index) => ({ ...entry, id: entry.id || `${entry.at}-${index}` })));
+    setSeconds(Number.isFinite(data.remainingSeconds) ? data.remainingSeconds : (data.secondsRemaining ?? nextMode.minutes * 60));
+    setRecentSessions((data.recentSessions || []).slice(0, RECENT_LIMIT).map((entry, idx) => ({ ...entry, id: entry.id || `${entry.finishedAt}-${idx}` })));
+    setEventLog((data.eventLog || []).slice(0, EVENT_LIMIT).map((entry, idx) => ({ ...entry, id: entry.id || `${entry.at}-${idx}` })));
     setActiveSession(data.activeSession || null);
     if (data.activeSession?.task) {
       setTask(data.activeSession.task);
@@ -66,21 +74,19 @@ const Pomodoro = () => {
     try {
       setError('');
       const response = await API.get('/pomodoro');
-      applyServerState(response.data);
-    } catch (err) {
-      setError('Unable to load pomodoro state');
+      applyState(response.data);
+    } catch {
+      setError('Unable to load timer state');
     } finally {
       setLoading(false);
     }
   };
 
-  const cycleMode = () => {
-    const currentIndex = presets.findIndex((item) => item.key === mode.key);
-    return presets[(currentIndex + 1) % presets.length];
-  };
-
   useEffect(() => {
     fetchPomodoroState();
+    const handleStorage = () => fetchPomodoroState();
+    window.addEventListener('storage', handleStorage);
+    return () => window.removeEventListener('storage', handleStorage);
   }, []);
 
   const completeSession = async () => {
@@ -88,9 +94,9 @@ const Pomodoro = () => {
     completingRef.current = true;
     try {
       const response = await API.post('/pomodoro/complete');
-      applyServerState(response.data);
-    } catch (err) {
-      setError('Failed to complete session');
+      applyState(response.data);
+    } catch {
+      setError('Unable to save completed session');
     } finally {
       completingRef.current = false;
     }
@@ -113,22 +119,18 @@ const Pomodoro = () => {
     return () => clearInterval(timer);
   }, [running, deadlineTs]);
 
-  const toggleTimer = async () => {
-    if (running) {
-      try {
-        setError('');
-        const response = await API.post('/pomodoro/pause');
-        applyServerState(response.data);
-      } catch (err) {
-        setError('Failed to pause timer');
-      }
-      return;
-    }
+  const cycleMode = () => {
+    const idx = presets.findIndex((item) => item.key === mode.key);
+    return presets[(idx + 1) % presets.length];
+  };
 
+  const toggleTimer = async () => {
     try {
       setError('');
       let response;
-      if (activeSession && seconds > 0 && seconds < targetSeconds) {
+      if (running) {
+        response = await API.post('/pomodoro/pause');
+      } else if (activeSession && seconds > 0 && seconds < targetSeconds) {
         response = await API.post('/pomodoro/resume');
       } else {
         response = await API.post('/pomodoro/start', {
@@ -137,9 +139,9 @@ const Pomodoro = () => {
           seconds: seconds > 0 ? seconds : targetSeconds
         });
       }
-      applyServerState(response.data);
-    } catch (err) {
-      setError('Failed to start timer');
+      applyState(response.data);
+    } catch {
+      setError('Unable to update timer');
     }
   };
 
@@ -147,21 +149,20 @@ const Pomodoro = () => {
     try {
       setError('');
       const response = await API.post('/pomodoro/reset');
-      applyServerState(response.data);
-    } catch (err) {
-      setError('Failed to reset timer');
+      applyState(response.data);
+    } catch {
+      setError('Unable to reset timer');
     }
   };
 
   const handleSkip = async () => {
-    const next = cycleMode();
     try {
       setError('');
-      const response = await API.post('/pomodoro/skip', { nextMode: next });
-      applyServerState(response.data);
+      const response = await API.post('/pomodoro/skip', { nextMode: cycleMode() });
+      applyState(response.data);
       setTask('');
-    } catch (err) {
-      setError('Failed to skip mode');
+    } catch {
+      setError('Unable to skip mode');
     }
   };
 
@@ -170,99 +171,153 @@ const Pomodoro = () => {
     try {
       setError('');
       const response = await API.post('/pomodoro/mode', { mode: nextMode });
-      applyServerState(response.data);
-    } catch (err) {
-      setError('Failed to switch mode');
+      applyState(response.data);
+    } catch {
+      setError('Unable to switch mode');
     }
   };
-
-  const ringStyle = useMemo(() => ({
-    '--progress': `${(seconds / targetSeconds) * 100}%`
-  }), [seconds, targetSeconds]);
 
   const completionPct = useMemo(() => {
     const elapsed = targetSeconds - seconds;
     return Math.min(100, Math.max(0, Math.round((elapsed / targetSeconds) * 100)));
   }, [seconds, targetSeconds]);
 
+  const totalLoggedMinutes = useMemo(
+    () => recentSessions.reduce((sum, entry) => sum + Math.round((entry.durationSeconds || 0) / 60), 0),
+    [recentSessions]
+  );
+
   return (
-    <div className="panel pomodoro-panel">
-      <div className="section-header">
-        <h1>Pomodoro Timer</h1>
-        <p>Use focused work segments and breaks to stay productive.</p>
-      </div>
-      {error ? <p className="error-text">{error}</p> : null}
+    <div className="page-wrap">
+      <header className="page-header">
+        <div>
+          <h1 className="page-title">Pomodoro</h1>
+          <p className="page-subtitle">Stay on one task at a time with timed focus blocks.</p>
+        </div>
+        <div className="segmented" role="tablist" aria-label="Timer mode">
+          {presets.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={item.key === mode.key}
+              className={`seg-btn${item.key === mode.key ? ' active' : ''}`}
+              onClick={() => switchMode(item)}
+            >
+              {item.label} <span className="tabular muted-text">{item.minutes}m</span>
+            </button>
+          ))}
+        </div>
+      </header>
+
+      {error ? <div className="error-banner">{error}</div> : null}
+
       {loading ? (
-        <div className="loader">Loading timer...</div>
+        <div className="loading-state">Loading timer...</div>
       ) : (
-      <div className="pomodoro-grid">
-        <div className="timer-card pomodoro-main-card">
-          <div className="timer-ring" style={ringStyle}>
-            <div className="timer-display">{formatTime(seconds)}</div>
-          </div>
-          <div className="pomodoro-status-row">
-            <span className={`pomodoro-status-pill ${running ? 'active' : ''}`}>{running ? 'Running' : 'Paused'}</span>
-            <span className="pomodoro-status-pill">{mode.label}</span>
-            <span className="pomodoro-status-pill">{completionPct}% done</span>
-          </div>
-          <div className="timer-actions">
-            <button className="button" onClick={toggleTimer}>{running ? 'Pause' : 'Play'}</button>
-            <button className="button secondary" onClick={handleReset}>Reset</button>
-            <button className="button secondary" onClick={handleSkip}>Skip</button>
-          </div>
-          <div className="pomodoro-task-wrap">
-            <label htmlFor="pomodoro-task-input">Task</label>
-            <input
-              id="pomodoro-task-input"
-              value={task}
-              onChange={(e) => setTask(e.target.value)}
-              placeholder="Task label"
-            />
-          </div>
-        </div>
+        <div className="pomodoro-layout">
+          <section className="sheet pomodoro-stage">
+            <TimerRing seconds={seconds} targetSeconds={targetSeconds} size={264} strokeWidth={11}>
+              <div className="ring-time tabular" style={{ fontSize: '3.4rem' }}>
+                {formatTime(seconds)}
+              </div>
+              <span className="ring-caption">
+                {running ? `${mode.label} running` : activeSession ? `${mode.label} paused` : mode.label}
+              </span>
+            </TimerRing>
 
-        <div className="preset-card pomodoro-side-stack">
-          <h2>Modes</h2>
-          <div className="preset-list pomodoro-mode-list">
-            {presets.map((item) => (
-              <button key={item.key} className={`preset-button ${item.key === mode.key ? 'active' : ''}`} onClick={() => switchMode(item)}>{item.label}</button>
-            ))}
-          </div>
-
-          <div className="session-log">
-            <h3>Active Sessions</h3>
-            <div className="session-entry">
-              <strong>{mode.label} • {running ? 'Running' : activeSession ? 'Paused' : 'Idle'}</strong>
-              <span>Task: {activeSession?.task || task || 'No task set'}</span>
-              <span>Started: {activeSession ? formatDateTime(activeSession.startedAt) : '--'}</span>
-              <span>Progress: {completionPct}%</span>
-              <span>Remaining: {formatTime(seconds)}</span>
+            <div className="pomodoro-controls">
+              <button type="button" className="btn btn-primary" onClick={toggleTimer}>
+                {running ? <PauseIcon size={15} /> : <PlayIcon size={15} />}
+                <span>{running ? 'Pause' : activeSession && seconds > 0 && seconds < targetSeconds ? 'Resume' : 'Start'}</span>
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={handleReset}>
+                <ResetIcon size={15} />
+                <span>Reset</span>
+              </button>
+              <button type="button" className="btn btn-secondary" onClick={handleSkip}>
+                <SkipIcon size={15} />
+                <span>Skip</span>
+              </button>
             </div>
-          </div>
 
-          <div className="session-log">
-            <h3>Recent Sessions</h3>
-            {recentSessions.length ? recentSessions.map((entry) => (
-              <div key={entry.id} className="session-entry">
-                <strong>{entry.mode}</strong>
-                <span>{entry.task || 'No task'} • {Math.round(entry.durationSeconds / 60)} min</span>
-                <span>Finished: {formatDateTime(entry.finishedAt)}</span>
-              </div>
-            )) : <p className="muted">No completed sessions yet.</p>}
-          </div>
+            <div className="pomodoro-task-field">
+              <label className="field-label" htmlFor="pomodoro-task-input">Current task</label>
+              <input
+                id="pomodoro-task-input"
+                className="input"
+                value={task}
+                onChange={(e) => setTask(e.target.value)}
+                placeholder="What are you working on?"
+              />
+            </div>
+          </section>
 
-          <div className="session-log">
-            <h3>Event Log</h3>
-            {eventLog.length ? eventLog.map((entry) => (
-              <div key={entry.id} className="session-entry">
-                <strong>{entry.type}</strong>
-                <span>{entry.message}</span>
-                <span>{formatDateTime(entry.at)}</span>
+          <aside className="pomodoro-side">
+            <section className="sheet">
+              <div className="sheet-header">
+                <h2 className="sheet-title">Current Session</h2>
+                <span className={`badge ${running ? 'badge-accent' : 'badge-neutral'}`}>
+                  {running ? 'Running' : activeSession ? 'Paused' : 'Ready'}
+                </span>
               </div>
-            )) : <p className="muted">No events recorded yet.</p>}
-          </div>
+              <div className="session-status-bar">
+                <div className="mini-stat">
+                  <span>Progress</span>
+                  <strong className="tabular">{completionPct}%</strong>
+                </div>
+                <div className="mini-stat">
+                  <span>Remaining</span>
+                  <strong className="tabular">{formatTime(seconds)}</strong>
+                </div>
+                <div className="mini-stat">
+                  <span>Recent total</span>
+                  <strong className="tabular">{totalLoggedMinutes}m</strong>
+                </div>
+              </div>
+            </section>
+
+            <section className="sheet">
+              <div className="sheet-header">
+                <h2 className="sheet-title">Recent Sessions</h2>
+                <span className="muted-text tabular">{recentSessions.length}</span>
+              </div>
+              {recentSessions.length ? (
+                <div className="log-list">
+                  {recentSessions.map((entry) => (
+                    <div key={entry.id} className="log-row">
+                      <div className="log-row-main">
+                        <strong>{entry.task || entry.mode}</strong>
+                        <span>{entry.mode} · {formatDateTime(entry.finishedAt)}</span>
+                      </div>
+                      <span className="badge badge-neutral tabular">{Math.round((entry.durationSeconds || 0) / 60)}m</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state">Complete a timer to log your first session.</div>
+              )}
+            </section>
+
+            <section className="sheet">
+              <div className="sheet-header">
+                <h2 className="sheet-title">Activity</h2>
+              </div>
+              {eventLog.length ? (
+                <div className="log-list">
+                  {eventLog.slice(0, 8).map((entry) => (
+                    <div key={entry.id} className="log-row">
+                      <strong>{entry.message}</strong>
+                      <span className="tabular">{formatDateTime(entry.at)}</span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty-state">Timer activity will appear here.</div>
+              )}
+            </section>
+          </aside>
         </div>
-      </div>
       )}
     </div>
   );

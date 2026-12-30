@@ -1,20 +1,37 @@
 import { useEffect, useMemo, useState } from 'react';
-import API from '../api';
 import { Link } from 'react-router-dom';
+import API from '../api';
+import TimerRing from '../components/TimerRing';
+import {
+  ArrowRightIcon,
+  CalendarIcon,
+  CheckCircleIcon,
+  CheckIcon,
+  NotebookIcon,
+  PauseIcon,
+  PlayIcon,
+  ResetIcon,
+  SkipIcon,
+  TimerIcon
+} from '../components/Icons';
 
 const weekDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const monthWeekDays = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
 const jsDayToName = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const pomodoroModes = [
-  { key: 'work', label: 'Work', minutes: 25 },
+  { key: 'work', label: 'Focus', minutes: 25 },
   { key: 'short-break', label: 'Short Break', minutes: 5 },
   { key: 'long-break', label: 'Long Break', minutes: 15 }
 ];
 
+const toMinutes = (time) => {
+  const [h = 0, m = 0] = String(time || '').split(':').map(Number);
+  return h * 60 + m;
+};
+
 const toDateTime = (dateValue, timeValue = '00:00') => {
   if (!dateValue) return null;
-  const raw = `${dateValue}T${timeValue}`;
-  const parsed = new Date(raw);
+  const parsed = new Date(`${dateValue}T${timeValue}`);
   return Number.isNaN(parsed.getTime()) ? null : parsed;
 };
 
@@ -25,12 +42,18 @@ const formatSeconds = (value) => {
   return `${mins}:${secs}`;
 };
 
+const priorityBadge = (priority) => {
+  if (priority === 'high') return 'badge-high';
+  if (priority === 'low') return 'badge-low';
+  return 'badge-medium';
+};
+
 const Dashboard = () => {
   const [reminders, setReminders] = useState([]);
   const [notes, setNotes] = useState([]);
   const [events, setEvents] = useState([]);
   const [pomodoro, setPomodoro] = useState({
-    mode: { key: 'work', label: 'Work', minutes: 25 },
+    mode: pomodoroModes[0],
     running: false,
     remainingSeconds: 1500,
     deadlineAt: null,
@@ -41,14 +64,17 @@ const Dashboard = () => {
   const [error, setError] = useState('');
 
   const applyPomodoroState = (data) => {
+    const remaining = Number.isFinite(data.remainingSeconds)
+      ? data.remainingSeconds
+      : (data.secondsRemaining ?? 1500);
     setPomodoro({
-      mode: data.mode || { key: 'work', label: 'Work', minutes: 25 },
+      mode: data.mode || pomodoroModes[0],
       running: Boolean(data.running),
-      remainingSeconds: Number.isFinite(data.remainingSeconds) ? data.remainingSeconds : (data.secondsRemaining || 1500),
+      remainingSeconds: remaining,
       deadlineAt: data.deadlineAt || null,
       activeSession: data.activeSession || null
     });
-    setPomodoroSeconds(Number.isFinite(data.remainingSeconds) ? data.remainingSeconds : (data.secondsRemaining || 1500));
+    setPomodoroSeconds(remaining);
   };
 
   const fetchPomodoroState = async () => {
@@ -56,41 +82,35 @@ const Dashboard = () => {
     applyPomodoroState(response.data);
   };
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const [remindersResult, notesResult, eventsResult, pomodoroResult] = await Promise.allSettled([
-          API.get('/reminders'),
-          API.get('/notes'),
-          API.get('/events'),
-          fetchPomodoroState()
-        ]);
+  const loadAll = async () => {
+    try {
+      const [remindersRes, notesRes, eventsRes, pomodoroRes] = await Promise.allSettled([
+        API.get('/reminders'),
+        API.get('/notes'),
+        API.get('/events'),
+        fetchPomodoroState()
+      ]);
 
-        if (remindersResult.status === 'fulfilled') {
-          setReminders(remindersResult.value.data || []);
-        }
-        if (notesResult.status === 'fulfilled') {
-          setNotes(notesResult.value.data || []);
-        }
-        if (eventsResult.status === 'fulfilled') {
-          setEvents(eventsResult.value.data || []);
-        }
+      if (remindersRes.status === 'fulfilled') setReminders(remindersRes.value.data || []);
+      if (notesRes.status === 'fulfilled') setNotes(notesRes.value.data || []);
+      if (eventsRes.status === 'fulfilled') setEvents(eventsRes.value.data || []);
 
-        const criticalFailure = [remindersResult, notesResult, eventsResult].every((item) => item.status === 'rejected');
-        if (criticalFailure) {
-          setError('Unable to load dashboard');
-        }
-
-        if (pomodoroResult.status === 'rejected') {
-          console.warn('Pomodoro state load failed on dashboard preview');
-        }
-      } catch (err) {
-        setError('Unable to load dashboard');
-      } finally {
-        setLoading(false);
+      if ([remindersRes, notesRes, eventsRes].every((item) => item.status === 'rejected')) {
+        setError('Unable to load planner data');
       }
-    };
-    fetchData();
+      if (pomodoroRes.status === 'rejected') {
+        console.warn('Unable to load timer state');
+      }
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadAll();
+    const handleSync = () => loadAll();
+    window.addEventListener('storage', handleSync);
+    return () => window.removeEventListener('storage', handleSync);
   }, []);
 
   useEffect(() => {
@@ -105,31 +125,31 @@ const Dashboard = () => {
       setPomodoroSeconds(remaining);
       if (remaining <= 0) {
         clearInterval(timer);
-        setPomodoro((prev) => ({ ...prev, running: false, remainingSeconds: 0, deadlineAt: null }));
+        fetchPomodoroState().catch(() => {
+          setPomodoro((prev) => ({ ...prev, running: false, remainingSeconds: 0, deadlineAt: null }));
+        });
       }
     }, 250);
 
     return () => clearInterval(timer);
   }, [pomodoro.running, pomodoro.deadlineAt, pomodoro.remainingSeconds]);
 
-  useEffect(() => {
-    const syncTimer = setInterval(() => {
-      fetchPomodoroState().catch(() => {});
-    }, 15000);
-    return () => clearInterval(syncTimer);
-  }, []);
-
   const metrics = useMemo(() => {
-    const pendingReminders = reminders.filter((item) => !item.done);
-    const completedReminders = reminders.filter((item) => item.done);
-    const highPriorityOpen = pendingReminders.filter((item) => item.priority === 'high');
+    const openReminders = reminders.filter((item) => !item.done);
+    const doneReminders = reminders.filter((item) => item.done);
+    const highPriorityOpen = openReminders.filter((item) => item.priority === 'high');
+    const scheduledMinutes = events.reduce((total, event) => {
+      const duration = toMinutes(event.end) - toMinutes(event.start);
+      return total + (duration > 0 ? duration : 0);
+    }, 0);
+
     return {
-      focusMinutes: events.length * 25,
-      openReminders: pendingReminders.length,
-      completedReminders: completedReminders.length,
+      scheduledMinutes,
+      openReminders: openReminders.length,
+      doneReminders: doneReminders.length,
       highPriorityOpen: highPriorityOpen.length,
-      notesSaved: notes.length,
-      eventsThisWeek: events.length
+      notesCount: notes.length,
+      eventsCount: events.length
     };
   }, [reminders, notes, events]);
 
@@ -142,21 +162,13 @@ const Dashboard = () => {
         const bTime = b.dt ? b.dt.getTime() : Number.MAX_SAFE_INTEGER;
         return aTime - bTime;
       })
-      .slice(0, 3);
+      .slice(0, 5);
   }, [reminders]);
 
   const eventsByDay = useMemo(() => {
     const grouped = weekDays.reduce((acc, day) => ({ ...acc, [day]: [] }), {});
     events.forEach((event) => {
-      if (!grouped[event.day]) return;
-      grouped[event.day].push(event);
-    });
-    Object.keys(grouped).forEach((day) => {
-      grouped[day].sort((a, b) => {
-        const startDiff = (a.start || '').localeCompare(b.start || '');
-        if (startDiff !== 0) return startDiff;
-        return (a.end || '').localeCompare(b.end || '');
-      });
+      if (grouped[event.day]) grouped[event.day].push(event);
     });
     return grouped;
   }, [events]);
@@ -164,20 +176,19 @@ const Dashboard = () => {
   const recentNotes = useMemo(() => {
     return [...notes]
       .sort((a, b) => new Date(b.updatedAt || b.createdAt || 0) - new Date(a.updatedAt || a.createdAt || 0))
-      .slice(0, 3);
+      .slice(0, 4);
   }, [notes]);
 
   const miniMonthCalendar = useMemo(() => {
     const now = new Date();
     const year = now.getFullYear();
     const month = now.getMonth();
-
     const firstOfMonth = new Date(year, month, 1);
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     const prevMonthDays = new Date(year, month, 0).getDate();
     const startOffset = firstOfMonth.getDay();
 
-    const cells = Array.from({ length: 42 }, (_, index) => {
+    const cells = Array.from({ length: 35 }, (_, index) => {
       let dayNumber;
       let monthOffset = 0;
 
@@ -192,18 +203,13 @@ const Dashboard = () => {
       }
 
       const cellDate = new Date(year, month + monthOffset, dayNumber);
-      const dayName = jsDayToName[cellDate.getDay()];
-      const dayEvents = eventsByDay[dayName] || [];
-      const colors = Array.from(new Set(dayEvents.map((event) => event.color || '#7c3aed'))).slice(0, 3);
+      const dayEvents = eventsByDay[jsDayToName[cellDate.getDay()]] || [];
+      const colors = Array.from(new Set(dayEvents.map((event) => event.color || '#1f5b57'))).slice(0, 3);
       const isCurrentMonth = monthOffset === 0;
-      const isToday =
-        isCurrentMonth &&
-        dayNumber === now.getDate() &&
-        month === now.getMonth() &&
-        year === now.getFullYear();
+      const isToday = isCurrentMonth && dayNumber === now.getDate();
 
       return {
-        key: `${cellDate.toISOString()}-${index}`,
+        key: `${year}-${month + monthOffset}-${dayNumber}-${index}`,
         dayNumber,
         isCurrentMonth,
         isToday,
@@ -218,16 +224,7 @@ const Dashboard = () => {
     };
   }, [eventsByDay]);
 
-  const targetSeconds = useMemo(() => (pomodoro.mode?.minutes || 25) * 60, [pomodoro.mode]);
-
-  const completionPct = useMemo(() => {
-    const elapsed = targetSeconds - pomodoroSeconds;
-    return Math.min(100, Math.max(0, Math.round((elapsed / targetSeconds) * 100)));
-  }, [pomodoroSeconds, targetSeconds]);
-
-  const ringStyle = useMemo(() => ({
-    '--progress': `${(pomodoroSeconds / targetSeconds) * 100}%`
-  }), [pomodoroSeconds, targetSeconds]);
+  const targetSeconds = (pomodoro.mode?.minutes || 25) * 60;
 
   const cyclePomodoroMode = () => {
     const current = pomodoro.mode?.key || 'work';
@@ -237,16 +234,21 @@ const Dashboard = () => {
 
   const handlePomodoroToggle = async () => {
     try {
-      const response = pomodoro.running
-        ? await API.post('/pomodoro/pause')
-        : await API.post('/pomodoro/start', {
+      let response;
+      if (pomodoro.running) {
+        response = await API.post('/pomodoro/pause');
+      } else if (pomodoro.activeSession && pomodoroSeconds > 0 && pomodoroSeconds < targetSeconds) {
+        response = await API.post('/pomodoro/resume');
+      } else {
+        response = await API.post('/pomodoro/start', {
           mode: pomodoro.mode,
           task: pomodoro.activeSession?.task || '',
           seconds: pomodoroSeconds > 0 ? pomodoroSeconds : targetSeconds
         });
+      }
       applyPomodoroState(response.data);
     } catch {
-      console.warn('Unable to update pomodoro state from dashboard');
+      setError('Unable to update timer');
     }
   };
 
@@ -255,153 +257,245 @@ const Dashboard = () => {
       const response = await API.post('/pomodoro/reset');
       applyPomodoroState(response.data);
     } catch {
-      console.warn('Unable to reset pomodoro from dashboard');
+      setError('Unable to reset timer');
     }
   };
 
   const handlePomodoroSkip = async () => {
     try {
-      const nextMode = cyclePomodoroMode();
-      const response = await API.post('/pomodoro/skip', { nextMode });
+      const response = await API.post('/pomodoro/skip', { nextMode: cyclePomodoroMode() });
       applyPomodoroState(response.data);
     } catch {
-      console.warn('Unable to skip pomodoro mode from dashboard');
+      setError('Unable to switch timer mode');
     }
   };
 
+  const handleToggleReminder = async (item) => {
+    try {
+      const response = await API.put(`/reminders/${item._id}`, { done: !item.done });
+      setReminders((prev) => prev.map((entry) => (entry._id === item._id ? response.data : entry)));
+    } catch {
+      setError('Unable to update reminder');
+    }
+  };
+
+  const todayHeading = new Date().toLocaleDateString(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric'
+  });
+
+  const hoursPlanned = Math.round((metrics.scheduledMinutes / 60) * 10) / 10;
+
   return (
-    <div className="panel dashboard-panel">
-      <div className="section-header dashboard-headline">
-        <h1>Dashboard</h1>
-        <p>Your planning cockpit with quick health checks and live previews from every workspace.</p>
-      </div>
+    <div className="page-wrap">
+      <header className="page-header">
+        <div>
+          <h1 className="page-title">Overview</h1>
+          <p className="page-subtitle tabular">{todayHeading}</p>
+        </div>
+        <Link className="btn btn-primary" to="/pomodoro">
+          <PlayIcon size={13} />
+          <span>{pomodoro.running ? 'Open live timer' : 'Start focus session'}</span>
+        </Link>
+      </header>
+
+      {error ? <div className="error-banner">{error}</div> : null}
+
       {loading ? (
-        <div className="loader">Loading dashboard...</div>
-      ) : error ? (
-        <p className="error-text">{error}</p>
+        <div className="loading-state">Loading your workspace...</div>
       ) : (
         <>
-          <div className="stats-grid dashboard-stats-grid">
-            <div className="stat-card">
-              <p>Focus Minutes Planned</p>
-              <strong>{metrics.focusMinutes}</strong>
-              <span className="muted">Based on your weekly events</span>
-            </div>
-            <div className="stat-card">
-              <p>Open Reminders</p>
-              <strong>{metrics.openReminders}</strong>
-              <span className="muted">{metrics.highPriorityOpen} high priority</span>
-            </div>
-            <div className="stat-card">
-              <p>Notes Saved</p>
-              <strong>{metrics.notesSaved}</strong>
-              <span className="muted">Keep key topics organized</span>
-            </div>
-            <div className="stat-card">
-              <p>Events This Week</p>
-              <strong>{metrics.eventsThisWeek}</strong>
-              <span className="muted">{metrics.completedReminders} reminders completed</span>
-            </div>
-          </div>
+          <section className="kpi-grid" aria-label="Weekly summary">
+            <Link to="/scheduler" className="kpi-tile">
+              <div className="kpi-top">
+                <span>Planned time</span>
+                <TimerIcon size={16} />
+              </div>
+              <div className="kpi-value-row">
+                <strong className="kpi-value tabular">{hoursPlanned}h</strong>
+                <span className="kpi-meta tabular">{metrics.scheduledMinutes} min/wk</span>
+              </div>
+            </Link>
 
-          <div className="dashboard-preview-grid">
-            <section className="dashboard-preview-card">
-              <div className="preview-top">
-                <h3>Pomodoro Preview</h3>
-                <Link className="preview-link" to="/pomodoro">Open</Link>
+            <Link to="/reminders" className="kpi-tile">
+              <div className="kpi-top">
+                <span>Open reminders</span>
+                <CheckCircleIcon size={16} />
               </div>
-              <div className="dashboard-pomodoro-card">
-                <div className="timer-ring dashboard-timer-ring" style={ringStyle}>
-                  <div className="timer-display">{formatSeconds(pomodoroSeconds)}</div>
-                </div>
-                <div className="pomodoro-status-row">
-                  <span className={`pomodoro-status-pill ${pomodoro.running ? 'active' : ''}`}>{pomodoro.running ? 'Running' : 'Paused'}</span>
-                  <span className="pomodoro-status-pill">{pomodoro.mode?.label || 'Work'}</span>
-                  <span className="pomodoro-status-pill">{completionPct}% done</span>
-                </div>
-                <div className="timer-actions dashboard-timer-actions">
-                  <button className="button" type="button" onClick={handlePomodoroToggle}>{pomodoro.running ? 'Pause' : 'Play'}</button>
-                  <button className="button secondary" type="button" onClick={handlePomodoroReset}>Reset</button>
-                  <button className="button secondary" type="button" onClick={handlePomodoroSkip}>Skip</button>
-                </div>
+              <div className="kpi-value-row">
+                <strong className="kpi-value tabular">{metrics.openReminders}</strong>
+                <span className={`kpi-meta tabular${metrics.highPriorityOpen > 0 ? ' alert' : ''}`}>
+                  {metrics.highPriorityOpen > 0 ? `${metrics.highPriorityOpen} high priority` : `${metrics.doneReminders} done`}
+                </span>
               </div>
-            </section>
+            </Link>
 
-            <section className="dashboard-preview-card">
-              <div className="preview-top">
-                <h3>Scheduler Preview</h3>
-                <Link className="preview-link" to="/scheduler">Open</Link>
+            <Link to="/scheduler" className="kpi-tile">
+              <div className="kpi-top">
+                <span>Weekly blocks</span>
+                <CalendarIcon size={16} />
               </div>
-              <div className="mini-month-head">
-                <strong>{miniMonthCalendar.label}</strong>
-                <span className="muted">{metrics.eventsThisWeek} total events</span>
+              <div className="kpi-value-row">
+                <strong className="kpi-value tabular">{metrics.eventsCount}</strong>
+                <span className="kpi-meta">Scheduled</span>
               </div>
-              <div className="mini-month-weekdays">
-                {monthWeekDays.map((label) => (
-                  <span key={label}>{label}</span>
-                ))}
+            </Link>
+
+            <Link to="/notes" className="kpi-tile">
+              <div className="kpi-top">
+                <span>Study notes</span>
+                <NotebookIcon size={16} />
               </div>
-              <div className="mini-month-grid">
-                {miniMonthCalendar.cells.map((cell) => (
-                  <div key={cell.key} className={`mini-month-cell ${cell.isCurrentMonth ? '' : 'outside'} ${cell.isToday ? 'today' : ''}`}>
-                    <span className="mini-month-date">{cell.dayNumber}</span>
-                    {cell.colors.length ? (
-                      <div className="mini-month-markers">
-                        {cell.colors.map((color) => (
-                          <span key={`${cell.key}-${color}`} className="mini-month-dot" style={{ backgroundColor: color }} />
-                        ))}
-                        {cell.eventCount > 3 ? <span className="mini-month-more">+{cell.eventCount - 3}</span> : null}
+              <div className="kpi-value-row">
+                <strong className="kpi-value tabular">{metrics.notesCount}</strong>
+                <span className="kpi-meta">Saved locally</span>
+              </div>
+            </Link>
+          </section>
+
+          <div className="dashboard-grid">
+            <div className="dashboard-col">
+              <section className="sheet">
+                <div className="sheet-header">
+                  <h2 className="sheet-title">Upcoming Reminders</h2>
+                  <Link className="sheet-link" to="/reminders">
+                    <span>View all</span>
+                    <ArrowRightIcon size={13} />
+                  </Link>
+                </div>
+
+                {nextReminders.length ? (
+                  <div className="row-list">
+                    {nextReminders.map((item) => (
+                      <div key={item._id} className="row-item">
+                        <button
+                          type="button"
+                          className={`check-btn${item.done ? ' checked' : ''}`}
+                          onClick={() => handleToggleReminder(item)}
+                          aria-label={`Mark ${item.title} as done`}
+                        >
+                          {item.done ? <CheckIcon size={12} /> : null}
+                        </button>
+                        <div className="row-main">
+                          <span className="row-title">{item.title}</span>
+                          <span className="row-meta tabular">
+                            {item.dt ? item.dt.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'No due date'}
+                          </span>
+                        </div>
+                        <span className={`badge ${priorityBadge(item.priority)}`}>{item.priority}</span>
                       </div>
-                    ) : null}
+                    ))}
                   </div>
-                ))}
-              </div>
-            </section>
+                ) : (
+                  <div className="empty-state">
+                    <p>No pending reminders.</p>
+                    <Link to="/reminders" className="btn btn-secondary btn-sm">Add reminder</Link>
+                  </div>
+                )}
+              </section>
 
-            <section className="dashboard-preview-card">
-              <div className="preview-top">
-                <h3>Reminders Preview</h3>
-                <Link className="preview-link" to="/reminders">Open</Link>
-              </div>
-              {nextReminders.length ? (
-                <div className="preview-list">
-                  {nextReminders.map((item) => (
-                    <div key={item._id} className="preview-row">
-                      <span>{item.dt ? item.dt.toLocaleString() : 'No due date'}</span>
-                      <strong>{item.title}</strong>
+              <section className="sheet">
+                <div className="sheet-header">
+                  <h2 className="sheet-title">Month Snapshot</h2>
+                  <Link className="sheet-link" to="/scheduler">
+                    <span>Scheduler</span>
+                    <ArrowRightIcon size={13} />
+                  </Link>
+                </div>
+                <div className="mini-month-meta">
+                  <strong>{miniMonthCalendar.label}</strong>
+                  <span className="tabular">{metrics.eventsCount} weekly blocks</span>
+                </div>
+                <div className="mini-weekdays">
+                  {monthWeekDays.map((label) => (
+                    <span key={label}>{label}</span>
+                  ))}
+                </div>
+                <div className="mini-grid">
+                  {miniMonthCalendar.cells.map((cell) => (
+                    <div
+                      key={cell.key}
+                      className={`mini-cell${cell.isCurrentMonth ? '' : ' outside'}${cell.isToday ? ' today' : ''}`}
+                    >
+                      <span className="mini-date tabular">{cell.dayNumber}</span>
+                      {cell.colors.length ? (
+                        <div className="mini-dots">
+                          {cell.colors.map((color) => (
+                            <span key={`${cell.key}-${color}`} className="mini-dot" style={{ backgroundColor: color }} />
+                          ))}
+                          {cell.eventCount > 3 ? <span className="mini-more">+{cell.eventCount - 3}</span> : null}
+                        </div>
+                      ) : null}
                     </div>
                   ))}
                 </div>
-              ) : (
-                <p className="muted">No pending reminders.</p>
-              )}
-            </section>
+              </section>
+            </div>
 
-            <section className="dashboard-preview-card">
-              <div className="preview-top">
-                <h3>Notes Preview</h3>
-                <Link className="preview-link" to="/notes">Open</Link>
-              </div>
-              {recentNotes.length ? (
-                <div className="preview-list">
-                  {recentNotes.map((note) => (
-                    <div key={note._id} className="preview-row">
-                      <span>{new Date(note.updatedAt || note.createdAt).toLocaleDateString()}</span>
-                      <strong>{note.title || 'Untitled note'}</strong>
-                    </div>
-                  ))}
+            <div className="dashboard-col">
+              <section className="sheet">
+                <div className="sheet-header">
+                  <h2 className="sheet-title">Focus Timer</h2>
+                  <Link className="sheet-link" to="/pomodoro">
+                    <span>Open</span>
+                    <ArrowRightIcon size={13} />
+                  </Link>
                 </div>
-              ) : (
-                <p className="muted">No notes yet.</p>
-              )}
-            </section>
-          </div>
+                <div className="dash-pomodoro-body">
+                  <TimerRing seconds={pomodoroSeconds} targetSeconds={targetSeconds} size={196} strokeWidth={9}>
+                    <div className="ring-time tabular" style={{ fontSize: '2.35rem' }}>
+                      {formatSeconds(pomodoroSeconds)}
+                    </div>
+                    <span className="ring-caption">{pomodoro.mode?.label || 'Focus'}</span>
+                  </TimerRing>
+                  <div className="dash-timer-actions">
+                    <button type="button" className="btn btn-primary" onClick={handlePomodoroToggle}>
+                      {pomodoro.running ? <PauseIcon size={14} /> : <PlayIcon size={14} />}
+                      <span>{pomodoro.running ? 'Pause' : 'Start'}</span>
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-icon" onClick={handlePomodoroReset} aria-label="Reset timer" title="Reset">
+                      <ResetIcon size={15} />
+                    </button>
+                    <button type="button" className="btn btn-secondary btn-icon" onClick={handlePomodoroSkip} aria-label="Next mode" title="Skip to next mode">
+                      <SkipIcon size={15} />
+                    </button>
+                  </div>
+                </div>
+              </section>
 
-          <div className="quick-links">
-            <Link className="card-link" to="/pomodoro">Continue Focus Session</Link>
-            <Link className="card-link" to="/scheduler">Review Weekly Plan</Link>
-            <Link className="card-link" to="/reminders">Check Pending Tasks</Link>
-            <Link className="card-link" to="/notes">Open Study Notes</Link>
+              <section className="sheet">
+                <div className="sheet-header">
+                  <h2 className="sheet-title">Recent Notes</h2>
+                  <Link className="sheet-link" to="/notes">
+                    <span>All notes</span>
+                    <ArrowRightIcon size={13} />
+                  </Link>
+                </div>
+                {recentNotes.length ? (
+                  <div className="row-list">
+                    {recentNotes.map((note) => (
+                      <Link key={note._id} to={`/notes?id=${encodeURIComponent(note._id)}`} className="note-preview-link">
+                        <div className="row-main">
+                          <span className="row-title">{note.title || 'Untitled note'}</span>
+                          <span className="note-preview-excerpt">
+                            {(note.body || '').replace(/\s+/g, ' ').trim() || 'Empty note'}
+                          </span>
+                        </div>
+                        <span className="row-meta tabular">
+                          {new Date(note.updatedAt || note.createdAt).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}
+                        </span>
+                      </Link>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="empty-state">
+                    <p>No notes yet.</p>
+                    <Link to="/notes" className="btn btn-secondary btn-sm">Create note</Link>
+                  </div>
+                )}
+              </section>
+            </div>
           </div>
         </>
       )}
